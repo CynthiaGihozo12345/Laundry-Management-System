@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: "laundry-app"
+    metrics_path: /metrics
+    static_configs:
+      # For local Docker Compose monitoring, use the service/container name.
+      - targets: ["laundry-app:3000"]

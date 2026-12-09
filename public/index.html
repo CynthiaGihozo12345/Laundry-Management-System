@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FreshFold | Laundry Management</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="login-screen" id="loginScreen">
+    <div class="login-card">
+      <a class="brand login-brand" href="#" aria-label="FreshFold home"><span class="brand-mark">F</span><span><strong>FreshFold</strong><small>Laundry Service Management</small></span></a>
+      <p class="eyebrow">WELCOME BACK</p>
+      <h1>Sign in to FreshFold</h1>
+      <p class="muted">Enter your account details to manage your laundry business.</p>
+      <form id="loginForm">
+        <label for="loginUsername">Username</label>
+        <input id="loginUsername" name="username" autocomplete="username" required>
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+        <p id="loginMessage" class="login-message" role="alert" hidden></p>
+        <button class="primary-btn" type="submit">Sign in <span>→</span></button>
+      </form>
+    </div>
+  </main>
+  <div id="appShell" hidden>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="FreshFold home"><span class="brand-mark">F</span><span><strong>FreshFold</strong><small>Laundry Service Management</small></span></a>
+    <span class="live-pill"><i></i> Business dashboard</span>
+    <button class="secondary-btn" id="logoutBtn" type="button">Sign out</button>
+  </header>
+
+  <main class="container">
+    <section class="welcome">
+      <div><p class="eyebrow">BUSINESS OVERVIEW</p><h1>Good work, made simple.</h1><p class="muted">Manage customers, services, orders, payments, and expenses in one place.</p></div>
+      <div class="date-card"><span>Today</span><strong id="today"></strong></div>
+    </section>
+
+    <nav class="tabs" aria-label="Management sections">
+      <button class="tab active" data-view="dashboard">Overview</button>
+      <button class="tab" data-view="orders">Orders</button>
+      <button class="tab" data-view="customers">Customers</button>
+      <button class="tab" data-view="services">Services</button>
+      <button class="tab" data-view="expenses">Expenses</button>
+      <button class="tab" data-view="reports">Reports</button>
+    </nav>
+    <p id="appMessage" class="app-message" role="alert" hidden></p>
+
+    <section class="view active" id="dashboardView">
+      <div class="stats">
+        <article class="stat-card"><span>Customers</span><strong id="customerCount">0</strong><small>Registered customers</small></article>
+        <article class="stat-card"><span>Total orders</span><strong id="totalOrders">0</strong><small>All registered orders</small></article>
+        <article class="stat-card"><span>In progress</span><strong id="processingOrders">0</strong><small>Received, washing or drying</small></article>
+        <article class="stat-card"><span>Ready for collection</span><strong id="readyOrders">0</strong><small>Awaiting customer pickup</small></article>
+        <article class="stat-card"><span>Revenue collected</span><strong id="revenue">0</strong><small>Payments received · RWF</small></article>
+        <article class="stat-card"><span>Expenses</span><strong id="expenseTotal">0</strong><small>Recorded business expenses · RWF</small></article>
+      </div>
+      <article class="panel">
+        <div class="panel-heading"><div><p class="eyebrow">WORKFLOW</p><h2>Order status overview</h2></div><button class="secondary-btn" data-go="orders">Manage orders →</button></div>
+        <div class="status-summary" id="statusSummary"></div>
+      </article>
+    </section>
+
+    <section class="view" id="ordersView">
+      <div class="section-title"><div><p class="eyebrow">LAUNDRY MANAGEMENT</p><h2>Orders</h2><p class="muted">Create an itemized order and track it through collection.</p></div></div>
+      <div class="content-grid">
+        <article class="panel form-panel">
+          <div class="panel-heading"><div><p class="eyebrow">NEW ORDER</p><h2>Create a laundry order</h2></div><span class="plus">+</span></div>
+          <form id="orderForm">
+            <label for="orderCustomer">Customer</label>
+            <select id="orderCustomer" name="customerId" required><option value="">Select a customer</option></select>
+            <div class="line-heading"><label>Items / services</label><button class="text-btn" type="button" id="addItemBtn">+ Add item</button></div>
+            <div id="orderItems"></div>
+            <p class="form-hint">The total is calculated from each service price and quantity.</p>
+            <p class="estimate">Estimated total <strong id="orderEstimate">0 RWF</strong></p>
+            <button class="primary-btn" type="submit">Create order <span>→</span></button>
+            <p id="orderMessage" class="message" role="status"></p>
+          </form>
+        </article>
+        <article class="panel orders-panel">
+          <div class="panel-heading"><div><p class="eyebrow">ORDER TRACKING</p><h2>All orders</h2></div><button class="secondary-btn" id="refreshOrders">Refresh ↻</button></div>
+          <div class="toolbar"><input id="orderSearch" type="search" placeholder="Search order, customer or phone" aria-label="Search orders"></div>
+          <div class="table-wrap"><table><thead><tr><th>Order / customer</th><th>Items</th><th>Total / balance</th><th>Status</th><th>Actions</th></tr></thead><tbody id="ordersBody"><tr><td colspan="5" class="empty">Loading orders...</td></tr></tbody></table></div>
+        </article>
+      </div>
+      <article class="panel data-panel">
+        <div class="panel-heading"><div><p class="eyebrow">PAYMENT HISTORY</p><h2>Recent payments</h2></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Order</th><th>Customer</th><th>Method</th><th>Amount</th></tr></thead><tbody id="paymentsBody"></tbody></table></div>
+      </article>
+    </section>
+
+    <section class="view" id="customersView">
+      <div class="section-title"><div><p class="eyebrow">CUSTOMER MANAGEMENT</p><h2>Customers</h2><p class="muted">Keep customer contact details ready for their next order.</p></div></div>
+      <div class="content-grid">
+        <article class="panel form-panel"><div class="panel-heading"><div><p class="eyebrow">NEW CUSTOMER</p><h2>Register customer</h2></div></div>
+          <form id="customerForm">
+            <label for="customerName">Customer name</label><input id="customerName" name="name" required maxlength="120" placeholder="e.g. Alice Uwase">
+            <label for="customerPhone">Phone number</label><input id="customerPhone" name="phone" required maxlength="40" placeholder="e.g. 0780000000">
+            <label for="customerAddress">Address</label><textarea id="customerAddress" name="address" maxlength="250" placeholder="Optional address"></textarea>
+            <button class="primary-btn">Save customer <span>→</span></button><p id="customerMessage" class="message" role="status"></p>
+          </form>
+        </article>
+        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">CUSTOMER DIRECTORY</p><h2>All customers</h2></div></div>
+          <div class="toolbar"><input id="customerSearch" type="search" placeholder="Search by name, phone or address" aria-label="Search customers"></div>
+          <div class="table-wrap"><table><thead><tr><th>Customer</th><th>Phone</th><th>Address</th><th>Actions</th></tr></thead><tbody id="customersBody"></tbody></table></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="view" id="servicesView">
+      <div class="section-title"><div><p class="eyebrow">SERVICE MANAGEMENT</p><h2>Laundry services</h2><p class="muted">Manage service prices and the units used to calculate order totals.</p></div></div>
+      <div class="content-grid">
+        <article class="panel form-panel"><div class="panel-heading"><div><p class="eyebrow">ADD SERVICE</p><h2>New service</h2></div></div>
+          <form id="serviceForm">
+            <label for="serviceName">Service name</label><input id="serviceName" name="name" required maxlength="100" placeholder="e.g. Blanket cleaning">
+            <label for="serviceDescription">Description</label><input id="serviceDescription" name="description" maxlength="200" placeholder="Optional details">
+            <label for="serviceUnit">Price unit</label><select id="serviceUnit" name="unit"><option value="item">Per item</option><option value="kg">Per kg</option></select>
+            <label for="servicePrice">Price (RWF)</label><input id="servicePrice" name="price" type="number" min="0" step="1" required placeholder="e.g. 5000">
+            <button class="primary-btn">Add service <span>→</span></button><p id="serviceMessage" class="message" role="status"></p>
+          </form>
+        </article>
+        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">PRICE LIST</p><h2>Available services</h2></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Service</th><th>Unit</th><th>Price</th><th>Actions</th></tr></thead><tbody id="servicesBody"></tbody></table></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="view" id="expensesView">
+      <div class="section-title"><div><p class="eyebrow">BUSINESS COSTS</p><h2>Expenses</h2><p class="muted">Record and review operating costs such as utilities, supplies, transport, and salaries.</p></div></div>
+      <div class="content-grid">
+        <article class="panel form-panel"><div class="panel-heading"><div><p class="eyebrow">RECORD EXPENSE</p><h2>New expense</h2></div></div>
+          <form id="expenseForm">
+            <label for="expenseCategory">Category</label><select id="expenseCategory" name="category" required><option value="">Select category</option><option>Water</option><option>Electricity</option><option>Detergents</option><option>Transport</option><option>Salaries</option><option>Other</option></select>
+            <label for="expenseDescription">Description</label><input id="expenseDescription" name="description" maxlength="200" placeholder="Optional details">
+            <label for="expenseAmount">Amount (RWF)</label><input id="expenseAmount" name="amount" type="number" min="1" step="1" required placeholder="e.g. 25000">
+            <label for="expenseDate">Date</label><input id="expenseDate" name="date" type="date" required>
+            <button class="primary-btn">Save expense <span>→</span></button><p id="expenseMessage" class="message" role="status"></p>
+          </form>
+        </article>
+        <article class="panel"><div class="panel-heading"><div><p class="eyebrow">EXPENSE RECORDS</p><h2>Business expenses</h2></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Category / details</th><th>Amount</th><th>Actions</th></tr></thead><tbody id="expensesBody"></tbody></table></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="view" id="reportsView">
+      <div class="section-title"><div><p class="eyebrow">BUSINESS PERFORMANCE</p><h2>Reports & exports</h2><p class="muted">Review sales, collected revenue, and expenses for a selected period.</p></div><a class="secondary-btn" href="/api/reports/orders.csv">Export orders CSV ↓</a></div>
+      <article class="panel">
+        <div class="report-filters"><label>From <input id="reportFrom" type="date"></label><label>To <input id="reportTo" type="date"></label><button class="primary-btn compact" id="runReport">Run report</button></div>
+        <div class="stats report-stats">
+          <article class="stat-card"><span>Orders</span><strong id="reportOrders">0</strong><small>Orders in period</small></article>
+          <article class="stat-card"><span>Sales</span><strong id="reportSales">0</strong><small>Order value · RWF</small></article>
+          <article class="stat-card"><span>Revenue collected</span><strong id="reportRevenue">0</strong><small>Payments received · RWF</small></article>
+          <article class="stat-card"><span>Expenses</span><strong id="reportExpenses">0</strong><small>Recorded costs · RWF</small></article>
+        </div>
+        <div class="panel-heading"><div><p class="eyebrow">ORDER REPORT</p><h2>Orders in selected period</h2></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Date</th><th>Total</th><th>Paid</th><th>Status</th></tr></thead><tbody id="reportBody"></tbody></table></div>
+      </article>
+    </section>
+    <footer>FreshFold Laundry Management · DevOps learning project</footer>
+  </main>
+  </div>
+  <script src="script.js"></script>
+</body>
+</html>

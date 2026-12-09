@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: laundry-app
+  labels:
+    app: laundry-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: laundry-app
+  template:
+    metadata:
+      labels:
+        app: laundry-app
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: laundry-app
+          image: laundry-service:1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          volumeMounts:
+            - name: laundry-data
+              mountPath: /app/data
+          env:
+            - name: LOGIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: laundry-app-auth
+                  key: LOGIN_USERNAME
+            - name: LOGIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: laundry-app-auth
+                  key: LOGIN_PASSWORD
+            - name: SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: laundry-app-auth
+                  key: SESSION_SECRET
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: laundry-data
+          persistentVolumeClaim:
+            claimName: laundry-data
