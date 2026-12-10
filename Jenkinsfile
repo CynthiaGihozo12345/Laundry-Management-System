@@ -33,13 +33,13 @@ pipeline {
 
         // This stage assumes the Jenkins agent has kubectl configured
         // for the target Kubernetes cluster and can access the built image.
-        // stage('Deploy to Kubernetes') {
-        //     steps {
-        //         sh 'kubectl apply -f k8s/'
-        //         sh 'kubectl set image deployment/laundry-app laundry-app=${IMAGE_NAME}:${IMAGE_TAG}'
-        //         sh 'kubectl rollout status deployment/laundry-app --timeout=120s'
-        //     }
-        // }
+        stage('Deploy to Kubernetes') {
+            steps {
+                sh 'kubectl apply -f k8s/'
+                sh 'kubectl set image deployment/laundry-app laundry-app=${IMAGE_NAME}:${IMAGE_TAG}'
+                sh 'kubectl rollout status deployment/laundry-app --timeout=120s'
+            }
+        }
     }
 
     post {
