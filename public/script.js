@@ -23,6 +23,8 @@ async function api(url, options) {
 function showLogin(message) {
   document.getElementById("appShell").hidden = true;
   document.getElementById("loginScreen").hidden = false;
+  document.getElementById("loginCard").hidden = false;
+  document.getElementById("registerCard").hidden = true;
   const loginMessage = document.getElementById("loginMessage");
   loginMessage.textContent = message || "";
   loginMessage.hidden = !message;
@@ -386,6 +388,41 @@ document.getElementById("loginForm").addEventListener("submit", async event => {
   } finally {
     button.disabled = false;
   }
+});
+
+document.getElementById("registerForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = formObject(form);
+  if (data.password !== data.confirmPassword) {
+    const message = document.getElementById("registerMessage");
+    message.textContent = "Passwords do not match";
+    message.hidden = false;
+    return;
+  }
+  delete data.confirmPassword;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await api("/api/auth/register", requestOptions("POST", data));
+    document.getElementById("loginUsername").value = data.username;
+    form.reset();
+    showLogin("Account created. Please sign in.");
+  } catch (error) {
+    const message = document.getElementById("registerMessage");
+    message.textContent = error.message;
+    message.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById("showLoginBtn").addEventListener("click", () => showLogin(""));
+document.getElementById("showRegisterBtn").addEventListener("click", () => {
+  document.getElementById("loginCard").hidden = true;
+  document.getElementById("registerCard").hidden = false;
+  document.getElementById("loginMessage").hidden = true;
+  document.getElementById("registerMessage").hidden = true;
 });
 
 document.getElementById("logoutBtn").addEventListener("click", async () => {

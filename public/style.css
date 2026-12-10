@@ -425,6 +425,8 @@ footer { font-size: 13px; padding: 28px 0 14px; }
 .login-card form > .primary-btn { margin-top: 20px; }
 .login-message { color: var(--red); font-size: 13px; margin: 12px 0 0; }
 .login-message:not([hidden]) { display: block; }
+.auth-switch { margin: 20px 0 0; text-align: center; font-size: 14px; color: var(--muted); }
+.auth-switch .text-btn { display: inline; padding: 0; font-size: inherit; }
 
 @media (max-width: 560px) {
   .login-screen { padding: 16px; }

@@ -3,7 +3,7 @@ process.env.LOGIN_USERNAME = "test-user";
 process.env.LOGIN_PASSWORD = "test-password";
 process.env.SESSION_SECRET = "test-session-secret-with-at-least-32-chars";
 const app = require("../server");
-const { loadState } = require("../database");
+const { loadState, findAccountByUsername } = require("../database");
 let agent;
 
 describe("Laundry Service API", () => {
@@ -27,6 +27,40 @@ describe("Laundry Service API", () => {
       username: "test-user", password: "incorrect"
     });
     expect(response.statusCode).toBe(401);
+  });
+
+  test("creates accounts in SQLite and signs in with the stored password hash", async () => {
+    const registration = await request(app).post("/api/auth/register").send({
+      username: "new-laundry-user", password: "a-secure-password"
+    });
+    expect(registration.statusCode).toBe(201);
+    expect(registration.body).toEqual({ created: true });
+    const storedAccount = findAccountByUsername("new-laundry-user");
+    expect(storedAccount.passwordHash).not.toBe("a-secure-password");
+    expect(storedAccount.passwordSalt).toHaveLength(32);
+
+    const duplicate = await request(app).post("/api/auth/register").send({
+      username: "NEW-LAUNDRY-USER", password: "another-secure-password"
+    });
+    expect(duplicate.statusCode).toBe(409);
+
+    const invalidLogin = await request(app).post("/api/auth/login").send({
+      username: "new-laundry-user", password: "incorrect-password"
+    });
+    expect(invalidLogin.statusCode).toBe(401);
+
+    const login = await request.agent(app).post("/api/auth/login").send({
+      username: "new-laundry-user", password: "a-secure-password"
+    });
+    expect(login.statusCode).toBe(200);
+    expect(login.headers["set-cookie"]).toBeDefined();
+  });
+
+  test("requires a sufficiently long password when registering", async () => {
+    const response = await request(app).post("/api/auth/register").send({
+      username: "short-password-user", password: "short"
+    });
+    expect(response.statusCode).toBe(400);
   });
 
   test("ends the session on logout", async () => {
