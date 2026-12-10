@@ -26,16 +26,6 @@ spec:
             - name: laundry-data
               mountPath: /app/data
           env:
-            - name: LOGIN_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: laundry-app-auth
-                  key: LOGIN_USERNAME
-            - name: LOGIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: laundry-app-auth
-                  key: LOGIN_PASSWORD
             - name: SESSION_SECRET
               valueFrom:
                 secretKeyRef:

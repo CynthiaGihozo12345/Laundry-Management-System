@@ -2,20 +2,23 @@ const express = require("express");
 const path = require("path");
 const client = require("prom-client");
 const crypto = require("crypto");
-const readline = require("readline/promises");
-const { loadState, saveState } = require("./database");
+const { promisify } = require("util");
+const { loadState, saveState, findAccountByUsername, createAccount } = require("./database");
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 const SESSION_COOKIE = "freshfold_session";
 const SESSION_DURATION_SECONDS = 8 * 60 * 60;
+const PASSWORD_HASH_BYTES = 64;
+const PASSWORD_SALT_BYTES = 16;
+const scrypt = promisify(crypto.scrypt);
 
 function getAuthConfig() {
-  const { LOGIN_USERNAME, LOGIN_PASSWORD, SESSION_SECRET } = process.env;
-  if (!LOGIN_USERNAME || !LOGIN_PASSWORD || !SESSION_SECRET || SESSION_SECRET.length < 32) {
+  const { SESSION_SECRET } = process.env;
+  if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
     return null;
   }
-  return { username: LOGIN_USERNAME, password: LOGIN_PASSWORD, secret: SESSION_SECRET };
+  return { secret: SESSION_SECRET };
 }
 
 function signSession(expiresAt, secret) {
@@ -45,14 +48,52 @@ function sessionCookie(req, value, maxAge) {
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
-app.post("/api/auth/login", (req, res) => {
+app.post("/api/auth/register", async (req, res) => {
   const config = getAuthConfig();
   if (!config) return res.status(503).json({ error: "Authentication is not configured on the server" });
 
   const { username, password } = req.body || {};
-  if (username !== config.username || password !== config.password) {
+  if (typeof username !== "string" || username.trim().length < 3 || username.trim().length > 40) {
+    return res.status(400).json({ error: "Username must be between 3 and 40 characters" });
+  }
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    return res.status(400).json({ error: "Password must be between 8 and 128 characters" });
+  }
+
+  const normalizedUsername = username.trim();
+  if (findAccountByUsername(normalizedUsername)) {
+    return res.status(409).json({ error: "That username is already registered" });
+  }
+  const salt = crypto.randomBytes(PASSWORD_SALT_BYTES);
+  const passwordHash = await scrypt(password, salt, PASSWORD_HASH_BYTES);
+  const account = createAccount(normalizedUsername, salt.toString("hex"), passwordHash.toString("hex"));
+  if (!account) return res.status(409).json({ error: "That username is already registered" });
+  res.status(201).json({ created: true });
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  const config = getAuthConfig();
+  if (!config) return res.status(503).json({ error: "Authentication is not configured on the server" });
+
+  const { username, password } = req.body || {};
+  if (typeof username !== "string" || typeof password !== "string") {
     return res.status(401).json({ error: "Invalid username or password" });
   }
+
+  const account = findAccountByUsername(username.trim());
+  let validCredentials = Boolean(
+    account &&
+    Buffer.from(account.passwordHash, "hex").length === PASSWORD_HASH_BYTES &&
+    crypto.timingSafeEqual(
+      Buffer.from(account.passwordHash, "hex"),
+      await scrypt(password, Buffer.from(account.passwordSalt, "hex"), PASSWORD_HASH_BYTES)
+    )
+  );
+  if (!validCredentials) {
+    validCredentials = username === process.env.LOGIN_USERNAME && password === process.env.LOGIN_PASSWORD &&
+      Boolean(process.env.LOGIN_USERNAME && process.env.LOGIN_PASSWORD);
+  }
+  if (!validCredentials) return res.status(401).json({ error: "Invalid username or password" });
 
   const expiresAt = Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS;
   const token = `${expiresAt}.${signSession(expiresAt, config.secret)}`;
@@ -493,31 +534,17 @@ app.get("/metrics", async (req, res) => {
 
 if (require.main === module) {
   async function startServer() {
-  if (!getAuthConfig() && process.env.NODE_ENV === "production") {
-    console.error("Authentication is not configured. Set LOGIN_USERNAME, LOGIN_PASSWORD, and a SESSION_SECRET of at least 32 characters.");
+  if (process.env.NODE_ENV === "production" && !getAuthConfig()) {
+    console.error("Authentication is not configured. Set a SESSION_SECRET of at least 32 characters.");
     process.exitCode = 1;
     return;
-  }
-
-  if (!process.env.LOGIN_USERNAME || !process.env.LOGIN_PASSWORD) {
-    const terminal = readline.createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      if (!process.env.LOGIN_USERNAME) {
-        process.env.LOGIN_USERNAME = (await terminal.question("Create login username: ")).trim();
-      }
-      if (!process.env.LOGIN_PASSWORD) {
-        process.env.LOGIN_PASSWORD = await terminal.question("Create login password: ");
-      }
-    } finally {
-      terminal.close();
-    }
   }
 
   if (!process.env.SESSION_SECRET) {
     process.env.SESSION_SECRET = crypto.randomBytes(48).toString("base64");
   }
   if (!getAuthConfig()) {
-    console.error("Username and password must not be empty, and SESSION_SECRET must be at least 32 characters.");
+    console.error("SESSION_SECRET must be at least 32 characters.");
     process.exitCode = 1;
     return;
   }
