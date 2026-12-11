@@ -5,9 +5,9 @@ services:
     ports:
       - "3000:3000"
     environment:
-      LOGIN_USERNAME: ${LOGIN_USERNAME:?Set LOGIN_USERNAME in your environment}
-      LOGIN_PASSWORD: ${LOGIN_PASSWORD:?Set LOGIN_PASSWORD in your environment}
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in your environment}
+      LOGIN_USERNAME: ${LOGIN_USERNAME:-}
+      LOGIN_PASSWORD: ${LOGIN_PASSWORD:-}
     volumes:
       - laundry-data:/app/data
     restart: unless-stopped

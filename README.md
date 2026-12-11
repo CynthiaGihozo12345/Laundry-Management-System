@@ -9,7 +9,7 @@ An individual DevOps learning project: a small web application for registering l
 - Track orders through Received, Washing, Drying, Ready for Collection, Collected, and Cancelled.
 - Record full or partial payments, view balances and payment history, and track expenses.
 - Dashboard business metrics and date-filtered sales, revenue, and expense reports.
-- Login-protected dashboard and API access.
+- SQLite-backed account registration with password hashing, login-protected dashboard and API access.
 - Export order records as CSV.
 - REST API and health endpoint.
 - Prometheus metrics at `/metrics`.
@@ -44,10 +44,10 @@ An individual DevOps learning project: a small web application for registering l
    ```powershell
    npm start
    ```
-   If `LOGIN_USERNAME` and `LOGIN_PASSWORD` are not set, the app asks you to create them in the terminal. For a persistent or production setup, set `LOGIN_USERNAME`, `LOGIN_PASSWORD`, and a random `SESSION_SECRET` of at least 32 characters in the environment before starting.
+   Open the app and create an account on the first screen. Set a random `SESSION_SECRET` of at least 32 characters in production. For local development, the app generates a session secret when one is not supplied.
 9. Open `http://localhost:3000` in your browser.
 
-The username and password are configured with `LOGIN_USERNAME` and `LOGIN_PASSWORD`. A local development run generates a session secret if one is not supplied; sessions will be invalidated when the server restarts. In production, all three values are required. Keep them private and set them in your deployment environment, not in source control.
+Accounts are created in the SQLite database and passwords are stored as salted hashes. Existing `LOGIN_USERNAME` and `LOGIN_PASSWORD` environment variables remain supported as an optional legacy login. A local development run generates a session secret if one is not supplied; sessions will be invalidated when the server restarts. In production, set `SESSION_SECRET` to a random value of at least 32 characters and keep it private.
 
 Business records are stored in SQLite at `data/freshfold.sqlite` by default. Set `DATABASE_PATH` to use a different file location. The application creates and initializes the database automatically on startup. Tests use an in-memory SQLite database.
 
@@ -55,7 +55,8 @@ Business records are stored in SQLite at `data/freshfold.sqlite` by default. Set
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/health` | Health check |
-| POST | `/api/auth/login` | Sign in with the configured username and password |
+| POST | `/api/auth/register` | Create an account with a username and password |
+| POST | `/api/auth/login` | Sign in with a registered account |
 | GET | `/api/auth/session` | Check whether the current browser session is signed in |
 | POST | `/api/auth/logout` | Sign out |
 | GET / POST | `/api/customers` | List/search and register customers |
@@ -87,15 +88,13 @@ Create a customer, then submit an order with service items:
 ```
 Each item uses the current service price, and the server calculates the order total. The earlier `customerName`, `phone`, `laundryType`, and `price` order body remains supported for compatibility.
 
-All `/api` endpoints other than the authentication endpoints require the session cookie returned by a successful login. `/health` and `/metrics` remain available to deployment health checks and monitoring.
+Account registration, login, session checks, and logout are public authentication endpoints. Other `/api` endpoints require the session cookie returned by a successful login. `/health` and `/metrics` remain available to deployment health checks and monitoring.
 
 ## Run with Docker
 ```powershell
 docker build -t laundry-service:1 .
 docker run -d --name laundry-app -p 3000:3000 `
   -v laundry-data:/app/data `
-  -e LOGIN_USERNAME=$env:LOGIN_USERNAME `
-  -e LOGIN_PASSWORD=$env:LOGIN_PASSWORD `
   -e SESSION_SECRET=$env:SESSION_SECRET `
   laundry-service:1
 ```
@@ -107,7 +106,7 @@ docker rm laundry-app
 
 Alternatively:
 ```powershell
-# Set LOGIN_USERNAME, LOGIN_PASSWORD, and SESSION_SECRET in this shell first.
+# Set SESSION_SECRET in this shell first.
 docker compose up --build -d
 docker compose down
 ```
@@ -119,8 +118,6 @@ The manifests are a starting point. For a local Minikube deployment, build the i
 minikube start
 minikube image build -t laundry-service:1 .
 kubectl create secret generic laundry-app-auth `
-  --from-literal=LOGIN_USERNAME=$env:LOGIN_USERNAME `
-  --from-literal=LOGIN_PASSWORD=$env:LOGIN_PASSWORD `
   --from-literal=SESSION_SECRET=$env:SESSION_SECRET
 kubectl apply -f k8s/
 kubectl get pods

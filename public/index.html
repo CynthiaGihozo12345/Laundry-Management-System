@@ -8,7 +8,24 @@
 </head>
 <body>
   <main class="login-screen" id="loginScreen">
-    <div class="login-card">
+    <div class="login-card" id="registerCard">
+      <a class="brand login-brand" href="#" aria-label="FreshFold home"><span class="brand-mark">F</span><span><strong>FreshFold</strong><small>Laundry Service Management</small></span></a>
+      <p class="eyebrow">GET STARTED</p>
+      <h1>Create your account</h1>
+      <p class="muted">Set up an account to manage your laundry business.</p>
+      <form id="registerForm">
+        <label for="registerUsername">Username</label>
+        <input id="registerUsername" name="username" autocomplete="username" minlength="3" maxlength="40" required>
+        <label for="registerPassword">Password</label>
+        <input id="registerPassword" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+        <label for="registerConfirmPassword">Confirm password</label>
+        <input id="registerConfirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+        <p id="registerMessage" class="login-message" role="alert" hidden></p>
+        <button class="primary-btn" type="submit">Create account <span>→</span></button>
+      </form>
+      <p class="auth-switch">Already have an account? <button class="text-btn" id="showLoginBtn" type="button">Sign in</button></p>
+    </div>
+    <div class="login-card" id="loginCard" hidden>
       <a class="brand login-brand" href="#" aria-label="FreshFold home"><span class="brand-mark">F</span><span><strong>FreshFold</strong><small>Laundry Service Management</small></span></a>
       <p class="eyebrow">WELCOME BACK</p>
       <h1>Sign in to FreshFold</h1>
@@ -21,6 +38,7 @@
         <p id="loginMessage" class="login-message" role="alert" hidden></p>
         <button class="primary-btn" type="submit">Sign in <span>→</span></button>
       </form>
+      <p class="auth-switch">New to FreshFold? <button class="text-btn" id="showRegisterBtn" type="button">Create an account</button></p>
     </div>
   </main>
   <div id="appShell" hidden>

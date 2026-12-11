@@ -17,6 +17,13 @@ database.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -75,6 +82,22 @@ database.exec(`
     date TEXT NOT NULL
   );
 `);
+
+function findAccountByUsername(username) {
+  return database.prepare(`
+    SELECT id, username, password_salt AS passwordSalt, password_hash AS passwordHash
+    FROM accounts WHERE username = ?
+  `).get(username);
+}
+
+function createAccount(username, passwordSalt, passwordHash) {
+  if (findAccountByUsername(username)) return null;
+  database.prepare(`
+    INSERT INTO accounts (username, password_salt, password_hash, created_at)
+    VALUES (?, ?, ?, ?)
+  `).run(username, passwordSalt, passwordHash, new Date().toISOString());
+  return findAccountByUsername(username);
+}
 
 function loadState() {
   const customers = database.prepare(
@@ -210,4 +233,4 @@ function saveState(state) {
   }
 }
 
-module.exports = { loadState, saveState };
+module.exports = { loadState, saveState, findAccountByUsername, createAccount };
