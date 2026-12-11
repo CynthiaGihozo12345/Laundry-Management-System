@@ -1,9 +1,17 @@
+
 global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: "laundry-app"
-    metrics_path: /metrics
+  - job_name: "prometheus"
     static_configs:
-      # For local Docker Compose monitoring, use the service/container name.
+      - targets: ["prometheus:9090"]
+
+  - job_name: "cadvisor"
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  - job_name: "freshfold"
+    metrics_path: "/metrics"
+    static_configs:
       - targets: ["laundry-app:3000"]
