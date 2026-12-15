@@ -89,6 +89,83 @@ describe("Laundry Service API", () => {
     await agent.delete(`/api/expenses/${response.body.id}`);
   });
 
+  test("keeps laundry records private to the account that created them", async () => {
+    const firstCustomer = await agent.post("/api/customers").send({
+      name: "First account customer", phone: "0780000002", address: "First account"
+    });
+    const firstService = await agent.post("/api/services").send({
+      name: "First account service", unit: "kg", price: 1800
+    });
+    const firstOrder = await agent.post("/api/orders").send({
+      customerId: firstCustomer.body.id,
+      items: [{ serviceId: firstService.body.id, quantity: 2 }]
+    });
+    const firstPayment = await agent.post(`/api/orders/${firstOrder.body.id}/payments`).send({
+      amount: 1000, method: "Cash"
+    });
+    const firstExpense = await agent.post("/api/expenses").send({
+      category: "First account expense", amount: 500, description: "Private expense"
+    });
+    expect(firstPayment.statusCode).toBe(201);
+    expect(firstExpense.statusCode).toBe(201);
+
+    const registration = await request(app).post("/api/auth/register").send({
+      username: "isolated-user", password: "another-secure-password"
+    });
+    expect(registration.statusCode).toBe(201);
+    const secondAgent = request.agent(app);
+    const login = await secondAgent.post("/api/auth/login").send({
+      username: "isolated-user", password: "another-secure-password"
+    });
+    expect(login.statusCode).toBe(200);
+
+    expect((await secondAgent.get("/api/customers")).body).toEqual([]);
+    expect((await secondAgent.get("/api/services")).body).not.toContainEqual(
+      expect.objectContaining({ name: "First account service" })
+    );
+    expect((await secondAgent.get("/api/orders")).body).toEqual([]);
+    expect((await secondAgent.get("/api/payments")).body).toEqual([]);
+    expect((await secondAgent.get("/api/expenses")).body).toEqual([]);
+    expect((await secondAgent.get("/api/reports")).body.orderCount).toBe(0);
+
+    const secondCustomer = await secondAgent.post("/api/customers").send({
+      name: "Second account customer", phone: "0780000003"
+    });
+    const secondService = await secondAgent.post("/api/services").send({
+      name: "Second account service", unit: "item", price: 2500
+    });
+    const secondOrder = await secondAgent.post("/api/orders").send({
+      customerId: secondCustomer.body.id,
+      items: [{ serviceId: secondService.body.id, quantity: 1 }]
+    });
+    const secondExpense = await secondAgent.post("/api/expenses").send({
+      category: "Second account expense", amount: 300, description: "Other private expense"
+    });
+
+    expect((await agent.get("/api/customers")).body).toContainEqual(
+      expect.objectContaining({ id: firstCustomer.body.id })
+    );
+    expect((await agent.get("/api/customers")).body).not.toContainEqual(
+      expect.objectContaining({ id: secondCustomer.body.id })
+    );
+    expect((await agent.get("/api/services")).body).not.toContainEqual(
+      expect.objectContaining({ name: "Second account service" })
+    );
+    expect((await agent.get("/api/orders")).body.map(order => order.id)).toEqual([firstOrder.body.id]);
+    expect((await agent.get("/api/payments")).body.map(payment => payment.id)).toEqual([firstPayment.body.payment.id]);
+    expect((await agent.get("/api/expenses")).body).toContainEqual(
+      expect.objectContaining({ id: firstExpense.body.id })
+    );
+    expect((await agent.get("/api/expenses")).body).not.toContainEqual(
+      expect.objectContaining({ id: secondExpense.body.id })
+    );
+    expect((await agent.patch(`/api/orders/${secondOrder.body.id}/status`).send({ status: "Washing" })).statusCode)
+      .toBe(404);
+    expect((await agent.get("/api/reports")).body.orderCount).toBe(1);
+    expect((await agent.get("/api/reports/orders.csv")).text).not.toContain("Second account customer");
+    expect((await secondAgent.get("/api/reports/orders.csv")).text).not.toContain("First account customer");
+  });
+
   test("creates a laundry order", async () => {
     const response = await agent.post("/api/orders").send({
       customerName: "Alice Uwase", phone: "0780000000",

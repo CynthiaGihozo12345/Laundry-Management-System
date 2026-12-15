@@ -24,12 +24,19 @@ database.exec(`
     password_hash TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS account_meta (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (account_id, key)
+  );
   CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id),
     name TEXT NOT NULL,
     phone TEXT NOT NULL,
     address TEXT NOT NULL,
@@ -37,6 +44,7 @@ database.exec(`
   );
   CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id),
     name TEXT NOT NULL,
     description TEXT NOT NULL,
     unit TEXT NOT NULL,
@@ -44,6 +52,7 @@ database.exec(`
   );
   CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id),
     order_number TEXT NOT NULL,
     customer_id INTEGER NOT NULL REFERENCES customers(id),
     customer_name TEXT NOT NULL,
@@ -67,6 +76,7 @@ database.exec(`
   );
   CREATE TABLE IF NOT EXISTS payments (
     id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id),
     order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
     order_number TEXT NOT NULL,
     customer_name TEXT NOT NULL,
@@ -76,12 +86,21 @@ database.exec(`
   );
   CREATE TABLE IF NOT EXISTS expenses (
     id INTEGER PRIMARY KEY,
+    account_id INTEGER REFERENCES accounts(id),
     category TEXT NOT NULL,
     description TEXT NOT NULL,
     amount REAL NOT NULL,
     date TEXT NOT NULL
   );
 `);
+
+for (const table of ["customers", "services", "orders", "payments", "expenses"]) {
+  const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some(column => column.name === "account_id")) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN account_id INTEGER REFERENCES accounts(id)`);
+  }
+  database.exec(`CREATE INDEX IF NOT EXISTS ${table}_account_id_idx ON ${table}(account_id)`);
+}
 
 function findAccountByUsername(username) {
   return database.prepare(`
@@ -90,50 +109,123 @@ function findAccountByUsername(username) {
   `).get(username);
 }
 
-function createAccount(username, passwordSalt, passwordHash) {
-  if (findAccountByUsername(username)) return null;
-  database.prepare(`
-    INSERT INTO accounts (username, password_salt, password_hash, created_at)
-    VALUES (?, ?, ?, ?)
-  `).run(username, passwordSalt, passwordHash, new Date().toISOString());
-  return findAccountByUsername(username);
+function findAccountById(id) {
+  return database.prepare("SELECT id, username FROM accounts WHERE id = ?").get(id);
 }
 
-function loadState() {
-  const customers = database.prepare(
-    "SELECT id, name, phone, address, created_at AS createdAt FROM customers ORDER BY id"
-  ).all();
-  const services = database.prepare(
-    "SELECT id, name, description, unit, price FROM services ORDER BY id"
-  ).all();
-  const orders = database.prepare(`
+function createAccount(username, passwordSalt, passwordHash) {
+  if (findAccountByUsername(username)) return null;
+  database.exec("BEGIN");
+  try {
+    database.prepare(`
+      INSERT INTO accounts (username, password_salt, password_hash, created_at)
+      VALUES (?, ?, ?, ?)
+    `).run(username, passwordSalt, passwordHash, new Date().toISOString());
+    const account = findAccountByUsername(username);
+    database.prepare(`
+      INSERT INTO account_meta (account_id, key, value)
+      VALUES (?, 'initialized', '0')
+    `).run(account.id);
+    database.exec("COMMIT");
+    return account;
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], "Failed to create account and assign existing data");
+    }
+    throw error;
+  }
+}
+
+function claimLegacyData(accountId) {
+  database.exec("BEGIN");
+  try {
+    const alreadyClaimed = database.prepare(
+      "SELECT 1 FROM app_meta WHERE key = 'legacy_data_owner_assigned'"
+    ).get();
+    if (alreadyClaimed) {
+      database.exec("COMMIT");
+      return;
+    }
+
+    for (const table of ["customers", "services", "orders", "payments", "expenses"]) {
+      database.prepare(`UPDATE ${table} SET account_id = ? WHERE account_id IS NULL`).run(accountId);
+    }
+    const hasExistingServices = database.prepare(
+      "SELECT 1 FROM services WHERE account_id = ? LIMIT 1"
+    ).get(accountId);
+    const initialized = Boolean(hasExistingServices) ||
+      Boolean(database.prepare("SELECT 1 FROM app_meta WHERE key = 'initialized'").get());
+    database.prepare(`
+      INSERT INTO account_meta (account_id, key, value) VALUES (?, 'initialized', ?)
+      ON CONFLICT(account_id, key) DO UPDATE SET value = excluded.value
+    `).run(accountId, initialized ? "1" : "0");
+    database.prepare(`
+      INSERT INTO app_meta (key, value) VALUES ('legacy_data_owner_assigned', '1')
+    `).run();
+    database.exec("COMMIT");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], "Failed to assign existing data to the first account");
+    }
+    throw error;
+  }
+}
+
+function loadState(accountId) {
+  const scoped = accountId !== undefined;
+  const filter = scoped ? " WHERE account_id = ?" : "";
+  const query = (sql, ...args) => database.prepare(sql).all(...args);
+  const customers = query(
+    `SELECT id, name, phone, address, created_at AS createdAt FROM customers${filter} ORDER BY id`,
+    ...(scoped ? [accountId] : [])
+  );
+  const services = query(
+    `SELECT id, name, description, unit, price FROM services${filter} ORDER BY id`,
+    ...(scoped ? [accountId] : [])
+  );
+  const orders = query(`
     SELECT id, order_number AS orderNumber, customer_id AS customerId,
       customer_name AS customerName, phone, laundry_type AS laundryType,
       total, price, status, created_at AS createdAt
-    FROM orders ORDER BY id
-  `).all();
-  const items = database.prepare(`
-    SELECT order_id AS orderId, service_id AS serviceId, service_name AS serviceName,
-      unit, quantity, unit_price AS unitPrice, subtotal
-    FROM order_items ORDER BY order_id, position
-  `).all();
+    FROM orders${filter} ORDER BY id
+  `, ...(scoped ? [accountId] : []));
+  const items = scoped
+    ? query(`
+      SELECT items.order_id AS orderId, items.service_id AS serviceId,
+        items.service_name AS serviceName, items.unit, items.quantity,
+        items.unit_price AS unitPrice, items.subtotal
+      FROM order_items items
+      JOIN orders ON orders.id = items.order_id
+      WHERE orders.account_id = ?
+      ORDER BY items.order_id, items.position
+    `, accountId)
+    : query(`
+      SELECT order_id AS orderId, service_id AS serviceId, service_name AS serviceName,
+        unit, quantity, unit_price AS unitPrice, subtotal
+      FROM order_items ORDER BY order_id, position
+    `);
   for (const order of orders) {
     order.items = items.filter(item => item.orderId === order.id).map(({ orderId, ...item }) => item);
   }
 
   const counters = Object.fromEntries(database.prepare("SELECT name, value FROM counters").all()
     .map(({ name, value }) => [name, value]));
-  const payments = database.prepare(`
+  const payments = query(`
     SELECT id, order_id AS orderId, order_number AS orderNumber,
       customer_name AS customerName, amount, method, date
-    FROM payments ORDER BY id
-  `).all();
-  const expenses = database.prepare(`
-    SELECT id, category, description, amount, date FROM expenses ORDER BY id
-  `).all();
-  const initialized = database.prepare(
-    "SELECT value FROM app_meta WHERE key = 'initialized'"
-  ).get();
+    FROM payments${filter} ORDER BY id
+  `, ...(scoped ? [accountId] : []));
+  const expenses = query(
+    `SELECT id, category, description, amount, date FROM expenses${filter} ORDER BY id`,
+    ...(scoped ? [accountId] : [])
+  );
+  const initialized = scoped
+    ? database.prepare("SELECT value FROM account_meta WHERE account_id = ? AND key = 'initialized'").get(accountId)
+    : database.prepare("SELECT value FROM app_meta WHERE key = 'initialized'").get();
 
   return {
     customers,
@@ -146,37 +238,38 @@ function loadState() {
   };
 }
 
-function saveState(state) {
+function saveState(state, accountId) {
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+    throw new TypeError("An account ID is required to save laundry data");
+  }
   database.exec("BEGIN");
   try {
-    database.exec(`
-      DELETE FROM order_items;
-      DELETE FROM payments;
-      DELETE FROM orders;
-      DELETE FROM customers;
-      DELETE FROM services;
-      DELETE FROM expenses;
-      DELETE FROM counters;
-    `);
+    database.prepare(`
+      DELETE FROM order_items
+      WHERE order_id IN (SELECT id FROM orders WHERE account_id = ?)
+    `).run(accountId);
+    for (const table of ["payments", "orders", "customers", "services", "expenses"]) {
+      database.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(accountId);
+    }
 
     const insertCustomer = database.prepare(
-      "INSERT INTO customers (id, name, phone, address, created_at) VALUES (?, ?, ?, ?, ?)"
+      "INSERT INTO customers (id, account_id, name, phone, address, created_at) VALUES (?, ?, ?, ?, ?, ?)"
     );
     for (const customer of state.customers) {
-      insertCustomer.run(customer.id, customer.name, customer.phone, customer.address, customer.createdAt);
+      insertCustomer.run(customer.id, accountId, customer.name, customer.phone, customer.address, customer.createdAt);
     }
 
     const insertService = database.prepare(
-      "INSERT INTO services (id, name, description, unit, price) VALUES (?, ?, ?, ?, ?)"
+      "INSERT INTO services (id, account_id, name, description, unit, price) VALUES (?, ?, ?, ?, ?, ?)"
     );
     for (const service of state.services) {
-      insertService.run(service.id, service.name, service.description, service.unit, service.price);
+      insertService.run(service.id, accountId, service.name, service.description, service.unit, service.price);
     }
 
     const insertOrder = database.prepare(`
-      INSERT INTO orders (id, order_number, customer_id, customer_name, phone,
+      INSERT INTO orders (id, account_id, order_number, customer_id, customer_name, phone,
         laundry_type, total, price, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertItem = database.prepare(`
       INSERT INTO order_items (order_id, position, service_id, service_name,
@@ -185,7 +278,7 @@ function saveState(state) {
     `);
     for (const order of state.orders) {
       insertOrder.run(
-        order.id, order.orderNumber, order.customerId, order.customerName, order.phone,
+        order.id, accountId, order.orderNumber, order.customerId, order.customerName, order.phone,
         order.laundryType, order.total, order.price, order.status, order.createdAt
       );
       order.items.forEach((item, position) => {
@@ -197,24 +290,27 @@ function saveState(state) {
     }
 
     const insertPayment = database.prepare(`
-      INSERT INTO payments (id, order_id, order_number, customer_name, amount, method, date)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO payments (id, account_id, order_id, order_number, customer_name, amount, method, date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const payment of state.payments) {
       insertPayment.run(
-        payment.id, payment.orderId, payment.orderNumber, payment.customerName,
+        payment.id, accountId, payment.orderId, payment.orderNumber, payment.customerName,
         payment.amount, payment.method, payment.date
       );
     }
 
     const insertExpense = database.prepare(
-      "INSERT INTO expenses (id, category, description, amount, date) VALUES (?, ?, ?, ?, ?)"
+      "INSERT INTO expenses (id, account_id, category, description, amount, date) VALUES (?, ?, ?, ?, ?, ?)"
     );
     for (const expense of state.expenses) {
-      insertExpense.run(expense.id, expense.category, expense.description, expense.amount, expense.date);
+      insertExpense.run(expense.id, accountId, expense.category, expense.description, expense.amount, expense.date);
     }
 
-    const insertCounter = database.prepare("INSERT INTO counters (name, value) VALUES (?, ?)");
+    database.exec("DELETE FROM counters");
+    const insertCounter = database.prepare(
+      "INSERT INTO counters (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value"
+    );
     for (const [name, value] of Object.entries(state.counters)) {
       insertCounter.run(name, value);
     }
@@ -222,6 +318,10 @@ function saveState(state) {
       INSERT INTO app_meta (key, value) VALUES ('initialized', '1')
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `).run();
+    database.prepare(`
+      INSERT INTO account_meta (account_id, key, value) VALUES (?, 'initialized', '1')
+      ON CONFLICT(account_id, key) DO UPDATE SET value = excluded.value
+    `).run(accountId);
     database.exec("COMMIT");
   } catch (error) {
     try {
@@ -233,4 +333,6 @@ function saveState(state) {
   }
 }
 
-module.exports = { loadState, saveState, findAccountByUsername, createAccount };
+module.exports = {
+  loadState, saveState, findAccountByUsername, findAccountById, createAccount, claimLegacyData
+};

@@ -155,6 +155,8 @@ SQLite data is stored at `data/freshfold.sqlite` by default. Set `DATABASE_PATH`
 
 Passwords are salted and hashed. The `SESSION_SECRET` must contain at least 32 characters. Do not commit secrets or production environment variables to Git.
 
+Each account has its own customers, services, orders, payments, expenses, dashboard, and reports. When upgrading a database with existing shared records, those records are assigned to the first account that successfully signs in after the upgrade.
+
 ## 8. Automated tests
 
 Run the complete test suite:

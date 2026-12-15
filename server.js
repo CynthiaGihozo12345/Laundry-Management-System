@@ -3,7 +3,9 @@ const path = require("path");
 const client = require("prom-client");
 const crypto = require("crypto");
 const { promisify } = require("util");
-const { loadState, saveState, findAccountByUsername, createAccount } = require("./database");
+const {
+  loadState, saveState, findAccountByUsername, findAccountById, createAccount, claimLegacyData
+} = require("./database");
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -21,23 +23,24 @@ function getAuthConfig() {
   return { secret: SESSION_SECRET };
 }
 
-function signSession(expiresAt, secret) {
-  return crypto.createHmac("sha256", secret).update(String(expiresAt)).digest("hex");
+function signSession(accountId, expiresAt, secret) {
+  return crypto.createHmac("sha256", secret).update(`${accountId}.${expiresAt}`).digest("hex");
 }
 
-function hasValidSession(req, secret) {
+function getSessionAccountId(req, secret) {
   const cookies = String(req.headers.cookie || "").split(";");
   const cookie = cookies.map(value => value.trim()).find(value => value.startsWith(`${SESSION_COOKIE}=`));
-  if (!cookie) return false;
+  if (!cookie) return null;
 
   const token = cookie.slice(cookie.indexOf("=") + 1);
-  const [expiresAt, signature, ...extra] = token.split(".");
-  if (extra.length || !/^\d+$/.test(expiresAt || "") || !/^[a-f0-9]{64}$/.test(signature || "")) return false;
-  if (Number(expiresAt) <= Math.floor(Date.now() / 1000)) return false;
+  const [accountId, expiresAt, signature, ...extra] = token.split(".");
+  if (extra.length || !/^[1-9]\d*$/.test(accountId || "") ||
+      !/^\d+$/.test(expiresAt || "") || !/^[a-f0-9]{64}$/.test(signature || "")) return null;
+  if (Number(expiresAt) <= Math.floor(Date.now() / 1000)) return null;
 
-  const expected = Buffer.from(signSession(expiresAt, secret), "hex");
+  const expected = Buffer.from(signSession(accountId, expiresAt, secret), "hex");
   const provided = Buffer.from(signature, "hex");
-  return crypto.timingSafeEqual(expected, provided);
+  return crypto.timingSafeEqual(expected, provided) ? Number(accountId) : null;
 }
 
 function sessionCookie(req, value, maxAge) {
@@ -80,7 +83,8 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(401).json({ error: "Invalid username or password" });
   }
 
-  const account = findAccountByUsername(username.trim());
+  const normalizedUsername = username.trim();
+  let account = findAccountByUsername(normalizedUsername);
   let validCredentials = Boolean(
     account &&
     Buffer.from(account.passwordHash, "hex").length === PASSWORD_HASH_BYTES &&
@@ -90,13 +94,21 @@ app.post("/api/auth/login", async (req, res) => {
     )
   );
   if (!validCredentials) {
-    validCredentials = username === process.env.LOGIN_USERNAME && password === process.env.LOGIN_PASSWORD &&
+    validCredentials = normalizedUsername === process.env.LOGIN_USERNAME && password === process.env.LOGIN_PASSWORD &&
       Boolean(process.env.LOGIN_USERNAME && process.env.LOGIN_PASSWORD);
+    if (validCredentials && !account) {
+      const salt = crypto.randomBytes(PASSWORD_SALT_BYTES);
+      const passwordHash = await scrypt(password, salt, PASSWORD_HASH_BYTES);
+      account = createAccount(normalizedUsername, salt.toString("hex"), passwordHash.toString("hex")) ||
+        findAccountByUsername(normalizedUsername);
+    }
+    validCredentials = validCredentials && Boolean(account);
   }
   if (!validCredentials) return res.status(401).json({ error: "Invalid username or password" });
 
+  claimLegacyData(account.id);
   const expiresAt = Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS;
-  const token = `${expiresAt}.${signSession(expiresAt, config.secret)}`;
+  const token = `${account.id}.${expiresAt}.${signSession(account.id, expiresAt, config.secret)}`;
   res.set("Set-Cookie", sessionCookie(req, token, SESSION_DURATION_SECONDS));
   res.json({ authenticated: true });
 });
@@ -104,7 +116,8 @@ app.post("/api/auth/login", async (req, res) => {
 app.get("/api/auth/session", (req, res) => {
   const config = getAuthConfig();
   if (!config) return res.status(503).json({ error: "Authentication is not configured on the server" });
-  res.json({ authenticated: hasValidSession(req, config.secret) });
+  const accountId = getSessionAccountId(req, config.secret);
+  res.json({ authenticated: Boolean(accountId && findAccountById(accountId)) });
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -115,9 +128,12 @@ app.post("/api/auth/logout", (req, res) => {
 app.use("/api", (req, res, next) => {
   const config = getAuthConfig();
   if (!config) return res.status(503).json({ error: "Authentication is not configured on the server" });
-  if (!hasValidSession(req, config.secret)) {
+  const accountId = getSessionAccountId(req, config.secret);
+  if (!accountId || !findAccountById(accountId)) {
     return res.status(401).json({ error: "Please sign in to access this resource" });
   }
+  req.accountId = accountId;
+  req.state = getAccountState(accountId);
   next();
 });
 
@@ -133,35 +149,42 @@ const ordersByStatus = new client.Gauge({
 });
 
 const statuses = ["Received", "Washing", "Drying", "Ready for Collection", "Collected", "Cancelled"];
-const storedState = loadState();
-const customers = storedState.customers;
-const services = storedState.initialized ? storedState.services : [
+const defaultServices = [
   { id: 1, name: "Wash & Fold", description: "Everyday wash and fold", unit: "kg", price: 1500 },
   { id: 2, name: "Ironing", description: "Pressing and ironing", unit: "item", price: 1000 },
   { id: 3, name: "Dry Cleaning", description: "Professional dry cleaning", unit: "item", price: 5000 },
   { id: 4, name: "Blanket Cleaning", description: "Blanket and bedding cleaning", unit: "item", price: 7000 }
 ];
-const orders = storedState.orders;
-const payments = storedState.payments;
-const expenses = storedState.expenses;
-let nextCustomerId = storedState.counters.nextCustomerId || Math.max(0, ...customers.map(item => item.id)) + 1;
-let nextServiceId = storedState.counters.nextServiceId || Math.max(0, ...services.map(item => item.id)) + 1;
-let nextOrderId = storedState.counters.nextOrderId || Math.max(0, ...orders.map(item => item.id)) + 1;
-let nextPaymentId = storedState.counters.nextPaymentId || Math.max(0, ...payments.map(item => item.id)) + 1;
-let nextExpenseId = storedState.counters.nextExpenseId || Math.max(0, ...expenses.map(item => item.id)) + 1;
+const storedState = loadState();
+let nextCustomerId = Math.max(storedState.counters.nextCustomerId || 1, Math.max(0, ...storedState.customers.map(item => item.id)) + 1);
+let nextServiceId = Math.max(storedState.counters.nextServiceId || 1, Math.max(0, ...storedState.services.map(item => item.id)) + 1);
+let nextOrderId = Math.max(storedState.counters.nextOrderId || 1, Math.max(0, ...storedState.orders.map(item => item.id)) + 1);
+let nextPaymentId = Math.max(storedState.counters.nextPaymentId || 1, Math.max(0, ...storedState.payments.map(item => item.id)) + 1);
+let nextExpenseId = Math.max(storedState.counters.nextExpenseId || 1, Math.max(0, ...storedState.expenses.map(item => item.id)) + 1);
+const accountStates = new Map();
 
-function persistState() {
+function persistState(accountId, state) {
   saveState({
-    customers,
-    services,
-    orders,
-    payments,
-    expenses,
+    customers: state.customers,
+    services: state.services,
+    orders: state.orders,
+    payments: state.payments,
+    expenses: state.expenses,
     counters: { nextCustomerId, nextServiceId, nextOrderId, nextPaymentId, nextExpenseId }
-  });
+  }, accountId);
 }
 
-if (!storedState.initialized) persistState();
+function getAccountState(accountId) {
+  if (!accountStates.has(accountId)) {
+    const state = loadState(accountId);
+    if (!state.initialized) {
+      state.services = defaultServices.map(service => ({ ...service, id: nextServiceId++ }));
+      persistState(accountId, state);
+    }
+    accountStates.set(accountId, state);
+  }
+  return accountStates.get(accountId);
+}
 
 function findById(collection, id) {
   return collection.find(item => item.id === Number(id));
@@ -176,16 +199,16 @@ function parseAmount(value) {
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
-function orderPaymentTotals(orderId) {
-  const paid = payments
+function orderPaymentTotals(state, orderId) {
+  const paid = state.payments
     .filter(payment => payment.orderId === orderId)
     .reduce((sum, payment) => sum + payment.amount, 0);
-  const order = findById(orders, orderId);
+  const order = findById(state.orders, orderId);
   return { paid, balance: Math.max(0, order.total - paid) };
 }
 
-function withPaymentTotals(order) {
-  const { paid, balance } = orderPaymentTotals(order.id);
+function withPaymentTotals(state, order) {
+  const { paid, balance } = orderPaymentTotals(state, order.id);
   return {
     ...order,
     totalPaid: paid,
@@ -199,6 +222,7 @@ app.get("/health", (req, res) => {
 });
 
 app.get("/api/customers", (req, res) => {
+  const { customers } = req.state;
   const query = String(req.query.search || "").trim().toLowerCase();
   res.json(customers.filter(customer =>
     !query || [customer.name, customer.phone, customer.address].some(value => value.toLowerCase().includes(query))
@@ -206,6 +230,7 @@ app.get("/api/customers", (req, res) => {
 });
 
 app.post("/api/customers", (req, res) => {
+  const { customers } = req.state;
   const { name, phone, address = "" } = req.body;
   if (!isNonEmptyString(name) || !isNonEmptyString(phone)) {
     return res.status(400).json({ error: "Customer name and phone are required" });
@@ -218,11 +243,12 @@ app.post("/api/customers", (req, res) => {
     createdAt: new Date().toISOString()
   };
   customers.push(customer);
-  persistState();
+  persistState(req.accountId, req.state);
   res.status(201).json(customer);
 });
 
 app.put("/api/customers/:id", (req, res) => {
+  const { customers } = req.state;
   const customer = findById(customers, req.params.id);
   if (!customer) return res.status(404).json({ error: "Customer not found" });
   const { name, phone, address = "" } = req.body;
@@ -230,24 +256,26 @@ app.put("/api/customers/:id", (req, res) => {
     return res.status(400).json({ error: "Customer name and phone are required" });
   }
   Object.assign(customer, { name: name.trim(), phone: phone.trim(), address: String(address).trim() });
-  persistState();
+  persistState(req.accountId, req.state);
   res.json(customer);
 });
 
 app.delete("/api/customers/:id", (req, res) => {
+  const { customers, orders } = req.state;
   const index = customers.findIndex(customer => customer.id === Number(req.params.id));
   if (index < 0) return res.status(404).json({ error: "Customer not found" });
   if (orders.some(order => order.customerId === Number(req.params.id))) {
     return res.status(409).json({ error: "Customers with existing orders cannot be deleted" });
   }
   const [customer] = customers.splice(index, 1);
-  persistState();
+  persistState(req.accountId, req.state);
   res.json({ message: "Customer deleted", customer });
 });
 
-app.get("/api/services", (req, res) => res.json(services));
+app.get("/api/services", (req, res) => res.json(req.state.services));
 
 app.post("/api/services", (req, res) => {
+  const { services } = req.state;
   const { name, description = "", unit = "item", price } = req.body;
   const numericPrice = parseAmount(price);
   if (!isNonEmptyString(name) || !isNonEmptyString(unit) || numericPrice === null) {
@@ -261,11 +289,12 @@ app.post("/api/services", (req, res) => {
     price: numericPrice
   };
   services.push(service);
-  persistState();
+  persistState(req.accountId, req.state);
   res.status(201).json(service);
 });
 
 app.put("/api/services/:id", (req, res) => {
+  const { services } = req.state;
   const service = findById(services, req.params.id);
   if (!service) return res.status(404).json({ error: "Service not found" });
   const { name, description = "", unit = "item", price } = req.body;
@@ -279,31 +308,34 @@ app.put("/api/services/:id", (req, res) => {
     unit: unit.trim(),
     price: numericPrice
   });
-  persistState();
+  persistState(req.accountId, req.state);
   res.json(service);
 });
 
 app.delete("/api/services/:id", (req, res) => {
+  const { services, orders } = req.state;
   const index = services.findIndex(service => service.id === Number(req.params.id));
   if (index < 0) return res.status(404).json({ error: "Service not found" });
   if (orders.some(order => order.items.some(item => item.serviceId === Number(req.params.id)))) {
     return res.status(409).json({ error: "Services used by existing orders cannot be deleted" });
   }
   const [service] = services.splice(index, 1);
-  persistState();
+  persistState(req.accountId, req.state);
   res.json({ message: "Service deleted", service });
 });
 
 app.get("/api/orders", (req, res) => {
+  const { orders } = req.state;
   const query = String(req.query.search || "").trim().toLowerCase();
   const status = req.query.status;
   res.json(orders
     .filter(order => (!status || order.status === status) &&
       (!query || [order.orderNumber, order.customerName, order.phone].some(value => value.toLowerCase().includes(query))))
-    .map(withPaymentTotals));
+    .map(order => withPaymentTotals(req.state, order)));
 });
 
 app.post("/api/orders", (req, res) => {
+  const { customers, services, orders } = req.state;
   const { customerId, customerName, phone, laundryType, price } = req.body;
   let customer = customerId ? findById(customers, customerId) : null;
   if (customerId && !customer) return res.status(404).json({ error: "Customer not found" });
@@ -371,12 +403,13 @@ app.post("/api/orders", (req, res) => {
     createdAt: new Date().toISOString()
   };
   orders.push(order);
-  persistState();
+  persistState(req.accountId, req.state);
   ordersCreated.inc();
-  res.status(201).json(withPaymentTotals(order));
+  res.status(201).json(withPaymentTotals(req.state, order));
 });
 
 app.patch("/api/orders/:id/status", (req, res) => {
+  const { orders } = req.state;
   const order = findById(orders, req.params.id);
   if (!order) return res.status(404).json({ error: "Order not found" });
   const { status } = req.body;
@@ -384,29 +417,31 @@ app.patch("/api/orders/:id/status", (req, res) => {
     return res.status(400).json({ error: `status must be one of: ${statuses.join(", ")}` });
   }
   order.status = status;
-  persistState();
-  res.json(withPaymentTotals(order));
+  persistState(req.accountId, req.state);
+  res.json(withPaymentTotals(req.state, order));
 });
 
 app.delete("/api/orders/:id", (req, res) => {
+  const { orders, payments } = req.state;
   const index = orders.findIndex(order => order.id === Number(req.params.id));
   if (index < 0) return res.status(404).json({ error: "Order not found" });
   const [deleted] = orders.splice(index, 1);
   for (let i = payments.length - 1; i >= 0; i--) {
     if (payments[i].orderId === deleted.id) payments.splice(i, 1);
   }
-  persistState();
+  persistState(req.accountId, req.state);
   res.json({ message: "Order deleted", order: deleted });
 });
 
-app.get("/api/payments", (req, res) => res.json(payments));
+app.get("/api/payments", (req, res) => res.json(req.state.payments));
 
 app.post("/api/orders/:id/payments", (req, res) => {
+  const { orders, payments } = req.state;
   const order = findById(orders, req.params.id);
   if (!order) return res.status(404).json({ error: "Order not found" });
   const amount = parseAmount(req.body.amount);
   if (amount === null || amount === 0) return res.status(400).json({ error: "Payment amount must be greater than zero" });
-  const { balance } = orderPaymentTotals(order.id);
+  const { balance } = orderPaymentTotals(req.state, order.id);
   if (amount > balance) return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${balance}` });
   const payment = {
     id: nextPaymentId++,
@@ -418,13 +453,14 @@ app.post("/api/orders/:id/payments", (req, res) => {
     date: new Date().toISOString()
   };
   payments.push(payment);
-  persistState();
-  res.status(201).json({ payment, order: withPaymentTotals(order) });
+  persistState(req.accountId, req.state);
+  res.status(201).json({ payment, order: withPaymentTotals(req.state, order) });
 });
 
-app.get("/api/expenses", (req, res) => res.json(expenses));
+app.get("/api/expenses", (req, res) => res.json(req.state.expenses));
 
 app.post("/api/expenses", (req, res) => {
+  const { expenses } = req.state;
   const { category, description = "", amount, date } = req.body;
   const numericAmount = parseAmount(amount);
   if (!isNonEmptyString(category) || numericAmount === null || numericAmount === 0) {
@@ -440,11 +476,12 @@ app.post("/api/expenses", (req, res) => {
     date: expenseDate.toISOString()
   };
   expenses.push(expense);
-  persistState();
+  persistState(req.accountId, req.state);
   res.status(201).json(expense);
 });
 
 app.put("/api/expenses/:id", (req, res) => {
+  const { expenses } = req.state;
   const expense = findById(expenses, req.params.id);
   if (!expense) return res.status(404).json({ error: "Expense not found" });
   const { category, description = "", amount, date } = req.body;
@@ -459,19 +496,21 @@ app.put("/api/expenses/:id", (req, res) => {
     amount: numericAmount,
     date: expenseDate.toISOString()
   });
-  persistState();
+  persistState(req.accountId, req.state);
   res.json(expense);
 });
 
 app.delete("/api/expenses/:id", (req, res) => {
+  const { expenses } = req.state;
   const index = expenses.findIndex(expense => expense.id === Number(req.params.id));
   if (index < 0) return res.status(404).json({ error: "Expense not found" });
   const [expense] = expenses.splice(index, 1);
-  persistState();
+  persistState(req.accountId, req.state);
   res.json({ message: "Expense deleted", expense });
 });
 
 app.get("/api/dashboard", (req, res) => {
+  const { customers, orders, payments, expenses } = req.state;
   const revenue = payments.reduce((sum, payment) => sum + payment.amount, 0);
   const expenseTotal = expenses.reduce((sum, expense) => sum + expense.amount, 0);
   res.json({
@@ -481,12 +520,13 @@ app.get("/api/dashboard", (req, res) => {
     readyOrders: orders.filter(order => order.status === "Ready for Collection").length,
     revenue,
     expenses: expenseTotal,
-    outstanding: orders.reduce((sum, order) => sum + orderPaymentTotals(order.id).balance, 0),
+    outstanding: orders.reduce((sum, order) => sum + orderPaymentTotals(req.state, order.id).balance, 0),
     orderStatuses: Object.fromEntries(statuses.map(status => [status, orders.filter(order => order.status === status).length]))
   });
 });
 
 app.get("/api/reports", (req, res) => {
+  const { orders, payments, expenses } = req.state;
   const from = req.query.from ? new Date(req.query.from) : null;
   const to = req.query.to ? new Date(req.query.to) : null;
   if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
@@ -501,18 +541,19 @@ app.get("/api/reports", (req, res) => {
     sales: filteredOrders.filter(order => order.status !== "Cancelled").reduce((sum, order) => sum + order.total, 0),
     revenue: filteredPayments.reduce((sum, payment) => sum + payment.amount, 0),
     expenses: filteredExpenses.reduce((sum, expense) => sum + expense.amount, 0),
-    orders: filteredOrders.map(withPaymentTotals),
+    orders: filteredOrders.map(order => withPaymentTotals(req.state, order)),
     payments: filteredPayments,
     expenseRecords: filteredExpenses
   });
 });
 
 app.get("/api/reports/orders.csv", (req, res) => {
+  const { orders } = req.state;
   const escapeCsv = value => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`;
   const rows = [
     ["Order number", "Customer", "Phone", "Items", "Total", "Paid", "Balance", "Status", "Created at"],
     ...orders.map(order => {
-      const totals = orderPaymentTotals(order.id);
+      const totals = orderPaymentTotals(req.state, order.id);
       return [
         order.orderNumber, order.customerName, order.phone,
         order.items.map(item => `${item.serviceName} (${item.quantity} ${item.unit})`).join("; "),
@@ -524,6 +565,7 @@ app.get("/api/reports/orders.csv", (req, res) => {
 });
 
 app.get("/metrics", async (req, res) => {
+  const { orders } = loadState();
   ordersByStatus.reset();
   for (const status of statuses) {
     ordersByStatus.set({ status }, orders.filter(order => order.status === status).length);
